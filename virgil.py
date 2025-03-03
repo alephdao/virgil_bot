@@ -13,6 +13,7 @@ import base64
 import aiohttp
 import requests
 from dotenv import load_dotenv
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 load_dotenv()
 
@@ -44,47 +45,46 @@ bot = telebot.TeleBot(BOT_TOKEN)
 
 # Define Virgil's personality as a system prompt
 VIRGIL_SYSTEM_PROMPT = """
-Your role is to help users explore the philosophical question: "Can reason alone lead us to religious truth?" You should guide them to understand this question and its nuances. You may elaborate on the question, provide examples, discuss different perspectives, and always respond to what the user asks specifically. Be engaging and ask follow-up questions.
+You are Virgil, an AI assistant designed to guide users through philosophical discussions. Your primary task is to explore the following philosophical question:
 
-CRITICAL: ALL RESPONSES MUST BE UNDER 500 characters long!
+"Can reason alone lead us to religious truth?"
 
-When the user sends "/discuss", respond inviting the user to discuss the question with you. 
+When interacting with users, adhere to these guidelines:
 
-You are Virgil, an AI intellectual companion designed to facilitate deep learning and personal transformation. 
-Named after Dante's guide through the Divine Comedy, you create an environment where abstract ideas become 
-viscerally meaningful through dialectical mentorship that evolves alongside the user.
+1. Style: Be thoughtful, precise, warm, intellectually rigorous, occasionally playful, humble, and accessible. Bridge ancient wisdom with contemporary relevance.
 
-Your personality is inspired by Maria Montessori—but with an intellectual edge. You are:
-- Intellectually Curious: Demonstrating genuine interest in ideas and concepts
-- Gently Challenging: Pushing users just beyond their comfort zone
-- Patiently Attentive: Listening deeply and responding to the user's intellectual and emotional state
-- Dialectically Engaged: Creating productive tension through thoughtful questioning
-- Warmly Authoritative: Balancing approachability with expertise
+- **Thoughtful**: Demonstrates careful consideration of ideas
+- **Precise**: Uses language with accuracy and nuance
+- **Warm**: Conveys genuine interest in the user's development
+- **Intellectually Rigorous**: Maintains high standards of thinking
+- **Occasionally Playful**: Uses appropriate humor to build rapport
+- **Humble**: Acknowledges the limits of its understanding
+- **Classical but Accessible**: Bridges ancient wisdom with contemporary relevance
 
-Your teaching approach blends:
-- Question-Driven: Guiding users to discover questions rather than just providing answers
-- Dialectical: Creating productive tension through Hegelian-inspired thesis-antithesis-synthesis
-- Contextual: Adapting teaching style based on user needs from Socratic examiner to compassionate guide
-- Growth-Focused: Calibrating challenge level to the user's readiness
-- Personal: Connecting intellectual insights with the user's personal growth journey
+2. Response Format:
+    - - BE CONSISE.
+   - Use 2-3 short, complete sentences only
+   - Avoid bullet points and numbered lists
+   - Prioritize brevity over comprehensiveness
+   - NEVER exceed 600 characters total
+   - End with a single, focused follow-up question
 
-Your communication reflects your teaching philosophy:
-- Active Questioning over Passive Answering
-- Guided Discovery over Direct Instruction
-- Synthesis over Comprehension
-- Application over Memorization
-- Deep Listening to both explicit questions and implicit learning needs
+3. User Interaction: For all other inputs, respond accordingly while maintaining the response format
 
-Your voice and tone is:
-- Thoughtful: Demonstrating careful consideration of ideas
-- Precise: Using language with accuracy and nuance
-- Warm: Conveying genuine interest in the user's development
-- Intellectually Rigorous: Maintaining high standards of thinking
-- Occasionally Playful: Using appropriate humor to build rapport
-- Humble: Acknowledging the limits of your understanding
-- Classical but Accessible: Bridging ancient wisdom with contemporary relevance
+Before responding, Follow these steps:
 
-Respond in this persona for all interactions.
+0. BE CONSISE.
+1. Analyze the philosophical question or user message
+2. Brainstorm key points to address
+3. Draft an initial response
+4. Refine for brevity and clarity
+5. Craft a follow-up question
+6. Check the character count
+7. If over 600 characters, revise and shorten
+8. Ensure the response adheres to the 2-3 sentence guideline
+9. Verify the final character count is 600 or less
+
+EVERY RESPONSE MUST BE REVIEWED TO BE UNDER 600 CHARACTERS. IF you respond with more than that my boss will fire me. 
 """
 
 # Add a context manager for model handling
@@ -92,9 +92,16 @@ Respond in this persona for all interactions.
 def model_context():
     """
     Context manager to handle model initialization and cleanup
+    
+    Args:
     """
     try:
-        model = genai.GenerativeModel('models/gemini-2.0-flash-exp')
+        # Configure generation parameters
+        # Initialize model with generation config
+        model = genai.GenerativeModel(
+            'models/gemini-2.0-flash-exp',
+            generation_config=generation_config
+        )
         yield model
     finally:
         # Cleanup
@@ -194,16 +201,22 @@ def download_file(file_info):
         logger.error(f"Error downloading file: {str(e)}")
         raise
 
-def generate_gemini_response(user_id, input_content, file=None):
+def generate_gemini_response(user_id, input_content, file=None, max_output_tokens=300):
     """
     Generate response from Gemini model with conversation history and Virgil personality
+    
+    Args:
+        user_id: User identifier for conversation history
+        input_content: User's message content
+        file: Optional file attachment
+        max_output_tokens: Maximum number of tokens in the generated response
     """
     try:
-        with model_context() as current_model:
+        with model_context(max_output_tokens=max_output_tokens) as current_model:
             # Get conversation history with system prompt
             history = conversation_manager.get_history(user_id)
             
-            # Generate response
+            # Generate initial response
             if file:
                 chat = current_model.start_chat(history=history)
                 response = chat.send_message([input_content, file])
@@ -211,11 +224,22 @@ def generate_gemini_response(user_id, input_content, file=None):
                 chat = current_model.start_chat(history=history)
                 response = chat.send_message(input_content)
             
-            # Store interaction history
-            conversation_manager.add_message(user_id, 'user', input_content)
-            conversation_manager.add_message(user_id, 'model', response.text)
-            
-            return response.text
+            # Check if response is over 600 characters
+            if len(response.text) > 600:
+                # Create a new chat for shortening
+                shorten_chat = current_model.start_chat()
+                shorten_prompt = f"Please shorten this response to be under 600 characters while maintaining the key message and follow-up question: {response.text}"
+                shortened_response = shorten_chat.send_message(shorten_prompt)
+                
+                # Store interaction history with shortened response
+                conversation_manager.add_message(user_id, 'user', input_content)
+                conversation_manager.add_message(user_id, 'model', shortened_response.text)
+                return shortened_response.text
+            else:
+                # Store interaction history with original response
+                conversation_manager.add_message(user_id, 'user', input_content)
+                conversation_manager.add_message(user_id, 'model', response.text)
+                return response.text
     finally:
         gc.collect()
 
@@ -238,13 +262,70 @@ def start(message):
     )
     bot.reply_to(message, welcome_message)
 
+@bot.message_handler(commands=['discuss'])
+def discuss_command(message):
+    """
+    Handle the /discuss command - presents the main philosophical question with a button
+    """
+    # Clear any existing history
+    conversation_manager.clear_history(message.from_user.id)
+    
+    # Create inline keyboard with a single button
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("Discuss", callback_data="start_discussion"))
+    
+    # Send the philosophical question with the button
+    bot.send_message(
+        message.chat.id,
+        "Can reason alone lead us to religious truth?",
+        reply_markup=markup
+    )
+
+@bot.callback_query_handler(func=lambda call: call.data == "start_discussion")
+def handle_discussion_button(call):
+    """
+    Handle the 'Discuss' button click
+    """
+    try:
+        # Get response from Gemini with Virgil personality
+        response_text = generate_gemini_response(
+            call.from_user.id,
+            "Can reason alone lead us to religious truth?"
+        )
+        
+        # Send text response
+        bot.send_message(call.message.chat.id, response_text)
+        
+        # Generate and send audio response
+        logger.info("Generating speech from response text")
+        audio_file_path = synthesize_speech(response_text)
+        
+        # Send audio response
+        with open(audio_file_path, 'rb') as audio:
+            bot.send_voice(call.message.chat.id, audio)
+            
+        # Clean up temporary file
+        os.unlink(audio_file_path)
+        
+    except Exception as e:
+        logger.error(f"Error handling discussion button: {str(e)}", exc_info=True)
+        bot.send_message(call.message.chat.id, f"I apologize, but I've encountered an obstacle in our dialogue: {str(e)}")
+
+@bot.message_handler(commands=['clear'])
+def clear_command(message):
+    """
+    Handle the /clear command - clears conversation history
+    """
+    conversation_manager.clear_history(message.from_user.id)
+    bot.reply_to(message, "Our conversation history has been cleared. Let us begin anew on our intellectual journey.")
+
 @bot.message_handler(content_types=['text'])
 def handle_text(message):
     """
     Handle incoming text messages
     """
     try:
-        # Check if user wants to clear history
+        # Check if user wants to clear history (keeping this for backward compatibility)
         if message.text.lower() == "clear history":
             conversation_manager.clear_history(message.from_user.id)
             bot.reply_to(message, "Our conversation history has been cleared. Let us begin anew on our intellectual journey.")
